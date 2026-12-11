@@ -301,3 +301,12 @@ def test_typst_template_uses_only_built_in_fonts(tmp_path):
                             cwd=tmp_path, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
     assert 'unknown font family' not in result.stderr
+
+
+@pytest.mark.parametrize('orcid', ['0000-0002-1825-0097', '0000-0002-1694-233X'])
+def test_typst_orcid_rule_matches_check_digit_x(orcid):
+    """The ORCID show rule of the template links identifiers ending in X (issue #21)."""
+    import re
+    template = (Path(__file__).parent.parent / '.codecheck' / 'codecheck.typ').read_text()
+    pattern = re.search(r'#show regex\("(\\\(ORCID: .*?\\\))"\)', template).group(1)
+    assert re.fullmatch(pattern, f'(ORCID: {orcid})')
