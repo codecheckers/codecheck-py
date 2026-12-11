@@ -55,7 +55,12 @@ def short_link(url):
 TABULAR_SEPARATORS = {".csv": ",", ".tsv": "\t"}
 EXCEL_EXTENSIONS = (".xlsx", ".xlsm")
 TEXT_EXTENSIONS = (".txt", ".log", ".rout", ".out", ".md", ".json")
-LATEX_EXTENSIONS = (".tex",)  # shown as source and, if pandoc is installed, rendered
+# files converted to Markdown by pandoc (if it is installed): extension -> pandoc reader; the text formats are also
+# shown as source, the binary ones (zip archives) only rendered
+PANDOC_READERS = {".tex": "latex", ".html": "html", ".htm": "html", ".rst": "rst", ".org": "org",
+                  ".docx": "docx", ".odt": "odt"}
+PANDOC_BINARY = (".docx", ".odt")
+SOURCE_EXTENSIONS = TEXT_EXTENSIONS + tuple(ext for ext in PANDOC_READERS if ext not in PANDOC_BINARY)  # shown as text
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".pdf")  # supported natively by Typst
 # number formats of the `describe()` table: index and `count` without, the 7 other statistics with decimals
 DESCRIBE_FLOATFMT = (".0f", ".0f") + (".4f",) * 7
@@ -69,11 +74,15 @@ NO_PREVIEW = {  # hints for figure types that Typst cannot include
 }
 MAX_JSON_BYTES = 1024 * 1024  # larger JSON files are not parsed for pretty-printing
 MAX_LINE_WIDTH = 200  # longer lines of text files are cut
-MAX_LATEX_BYTES = 256 * 1024  # larger .tex files are only shown as source
-MAX_RENDERED_LINES = 100  # lines of the rendered .tex file
+MAX_PANDOC_BYTES = 256 * 1024  # larger text files are not converted
+MAX_PANDOC_BINARY_BYTES = 10 * 1024 * 1024  # same for zip archives (.docx, .odt), which contain images
+MAX_RENDERED_LINES = 100  # lines of the converted file
 PANDOC_TIMEOUT = 30  # seconds
-# Markdown with pipe tables (the only tables Typst's cmarker reads) and math as Unicode text instead of `$...$`
-PANDOC_WRITER = "markdown-tex_math_dollars-simple_tables-multiline_tables-grid_tables+pipe_tables"
+# Markdown that Typst's cmarker reads: pipe tables only, math as Unicode text instead of `$...$`, and none of pandoc's
+# attribute syntax (`::: div`, `[span]{.x}`, `## Head {#id}`, ...), which would show up as text
+PANDOC_WRITER = ("markdown-tex_math_dollars-simple_tables-multiline_tables-grid_tables+pipe_tables"
+                 "-fenced_divs-native_divs-bracketed_spans-native_spans-link_attributes-header_attributes"
+                 "-auto_identifiers-implicit_header_references-inline_code_attributes-raw_html-raw_attribute")
 
 class Codecheck:
     """
@@ -381,26 +390,23 @@ This certificate confirms that the codechecker could independently reproduce the
             body += f"\n*... {total - max_lines:,} more lines omitted*\n"
         return [("Lines", f"{total:,}")], body
 
-    def _latex(self, path, ext, info, max_lines):
-        """Extra info rows and Markdown of a LaTeX file: the source, followed by the version rendered by pandoc."""
-        rows, body = self._text(path, ext, info, max_lines)
-        return rows, body + "\n" + self._pandoc_latex(path)
-
     @staticmethod
-    def _pandoc_latex(path):
-        """Markdown of a LaTeX file (tables, text) converted by pandoc, or a note why that was not possible."""
+    def _pandoc_render(path, ext):
+        """Markdown of a file converted by pandoc (tables, text), or a note why that was not possible."""
         if shutil.which("pandoc") is None:
             return "*Not rendered: `pandoc` not found, install it to see tables as tables.*\n"
-        if path.stat().st_size > MAX_LATEX_BYTES:
-            return f"*Not rendered: the file is larger than {MAX_LATEX_BYTES // 1024} kB.*\n"
+        limit = MAX_PANDOC_BINARY_BYTES if ext in PANDOC_BINARY else MAX_PANDOC_BYTES
+        if path.stat().st_size > limit:
+            return f"*Not rendered: the file is larger than {limit // 1024:,} kB.*\n"
         try:
-            result = subprocess.run(["pandoc", "-f", "latex", "-t", PANDOC_WRITER, "--wrap=none"],
-                                    input=path.read_text(encoding="utf-8", errors="replace"),
-                                    capture_output=True, text=True, timeout=PANDOC_TIMEOUT)
+            # the file is read by pandoc (binary formats), `--sandbox` forbids everything but reading the input
+            result = subprocess.run(["pandoc", "--sandbox", "-f", PANDOC_READERS[ext], "-t", PANDOC_WRITER, "--wrap=none", str(path)],
+                                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                    timeout=PANDOC_TIMEOUT)
         except (OSError, subprocess.SubprocessError):
             result = None
         if result is None or result.returncode != 0:
-            return "*The file could not be rendered with `pandoc`, see the source above.*\n"
+            return "*The file could not be rendered with `pandoc`.*\n"
         lines = result.stdout.strip().splitlines()
         if not lines:
             return "*Nothing to render.*\n"
@@ -443,13 +449,15 @@ This certificate confirms that the codechecker could independently reproduce the
             return section + f"> **File missing:** `{self.outputs_link}/{fname}` does not exist.\n"
         try:
             # read the file once for size, checksum and line count; text files need the size and line count anyway
-            info = self._file_info(path) if file_info or ext in TEXT_EXTENSIONS + LATEX_EXTENSIONS else None
+            info = self._file_info(path) if file_info or ext in SOURCE_EXTENSIONS else None
             if ext in TABULAR_SEPARATORS or ext in EXCEL_EXTENSIONS:
                 rows, body = self._tabular(path, ext, info, max_rows, max_cols, describe, head, full_rows, **kwds)
-            elif ext in TEXT_EXTENSIONS:
+            elif ext in SOURCE_EXTENSIONS:
                 rows, body = self._text(path, ext, info, max_lines)
-            elif ext in LATEX_EXTENSIONS:
-                rows, body = self._latex(path, ext, info, max_lines)
+                if ext in PANDOC_READERS:
+                    body += "\n" + self._pandoc_render(path, ext)
+            elif ext in PANDOC_BINARY:
+                rows, body = [], self._pandoc_render(path, ext)
             elif ext in IMAGE_EXTENSIONS:
                 rows, body = self._image(fname, comment, path, ext)
             else:
@@ -470,8 +478,8 @@ This certificate confirms that the codechecker could independently reproduce the
         - `.csv`, `.tsv`, `.xlsx`: the whole table if it has fewer than `full_rows` data rows, otherwise the first
           `head` rows and summary statistics
         - `.txt`, `.log`, `.out`, `.Rout`, `.md`, `.json`: the first lines (JSON is pretty-printed)
-        - `.tex`: the first lines of the source, followed by the file converted by `pandoc` (tables as tables), if
-          `pandoc` is installed
+        - `.tex`, `.html`/`.htm`, `.rst`, `.org`: the first lines of the source, followed by the file converted by `pandoc`
+          (tables as tables), if `pandoc` is installed; `.docx`, `.odt`: only the converted file
         - `.png`, `.jpg`, `.gif`, `.svg`, `.pdf`: the image (first page for PDFs)
         - anything else: a note that there is no preview
 

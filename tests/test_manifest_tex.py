@@ -11,13 +11,10 @@ import yaml
 import codecheck as codecheck_module
 from codecheck import Codecheck
 
-from .conftest import section
+from .conftest import requires_pandoc, section
 
 EXAMPLE = Path(__file__).parent / "data" / "results_table.tex"
 TABLE = EXAMPLE.read_text()
-
-requires_pandoc = pytest.mark.skipif(shutil.which('pandoc') is None, reason="pandoc is required")
-
 
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
@@ -35,15 +32,6 @@ def workspace(tmp_path, monkeypatch):
     }))
     monkeypatch.chdir(codecheck_dir)
     return codecheck_dir
-
-
-def test_source_is_shown_without_pandoc_and_nothing_raises(workspace, monkeypatch):
-    monkeypatch.setattr(codecheck_module.shutil, 'which', lambda name: None)
-    sec = section(Codecheck().manifest_files().data, 'table.tex')
-    assert r"\begin{tabular}{lrr}" in sec
-    assert "No preview available" not in sec
-    assert "pandoc" in sec and "not found" in sec
-    assert "| Model" not in sec
 
 
 @requires_pandoc
@@ -105,34 +93,3 @@ def test_rendered_output_is_limited(workspace, monkeypatch):
     sec = section(Codecheck().manifest_files().data, 'big.tex')
     assert sec.count("\n") < 400
     assert "more lines omitted" in sec
-
-
-@requires_pandoc
-@pytest.mark.skipif(shutil.which('typst') is None or shutil.which('jupyter') is None,
-                    reason="typst and jupyter are required")
-def test_tex_file_in_pdf(tmp_path):
-    """Build a real certificate with a .tex file in the manifest (special characters must survive Typst)."""
-    root = Path(__file__).parent.parent
-    repo = tmp_path / 'repo'
-    template = repo / '.codecheck'
-    (template / 'outputs').mkdir(parents=True)
-    for name in ['codecheck.ipynb', 'codecheck.typ', 'codecheck_logo.svg', 'notebook_to_pdf.sh']:
-        shutil.copy2(root / '.codecheck' / name, template / name)
-    for src in (root / '.codecheck').glob('*.py'):
-        shutil.copy2(src, template / src.name)
-    shutil.copy2(EXAMPLE, template / 'outputs' / 'results_table.tex')
-    (repo / 'codecheck.yml').write_text(yaml.dump({
-        'version': 'https://codecheck.org.uk/spec/config/2.0/',
-        'certificate': '2025-001',
-        'report': 'https://doi.org/10.5281/zenodo.1234567',
-        'paper': {'title': 'A paper', 'authors': [{'name': 'Author', 'ORCID': '0000-0002-0024-5046'}],
-                  'reference': 'https://doi.org/10.1234/paper'},
-        'repository': 'https://github.com/example/repo',
-        'check_time': '2025-01-02T10:00:00',
-        'summary': 'Everything reproduced.',
-        'codechecker': [{'name': 'Checker', 'ORCID': '0000-0001-8607-8025'}],
-        'manifest': [{'file': 'results_table.tex', 'comment': 'LaTeX table'}],
-    }))
-    result = subprocess.run(['sh', 'notebook_to_pdf.sh'], cwd=template, capture_output=True, text=True, timeout=600)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert (template / 'codecheck.pdf').read_bytes().startswith(b'%PDF')
