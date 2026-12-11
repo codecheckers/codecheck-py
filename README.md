@@ -181,6 +181,7 @@ file size, modification time, SHA-256 checksum and the type-specific details lis
 | --- | --- |
 | `.csv`, `.tsv`, `.xlsx` | the whole table if it has fewer than `full_rows` data rows (default 20), otherwise the first `head` rows (default 10) and summary statistics (`describe`) of the first `max_rows` rows (default 15); at most `max_cols` columns (default 50) |
 | `.txt`, `.log`, `.out`, `.Rout`, `.md`, `.json` | the first `max_lines` lines (default 50), JSON is pretty-printed |
+| `.tex` | the first `max_lines` lines of the source, plus the file converted by [pandoc](https://pandoc.org) (tables as tables, math as text) if `pandoc` is installed (optional; otherwise a note) |
 | `.png`, `.jpg`, `.gif`, `.svg`, `.pdf` | the image itself (the first page of PDFs) |
 | anything else | a note that there is no preview (with `file_info=True` the file information) |
 
